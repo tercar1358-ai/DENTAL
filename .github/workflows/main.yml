@@ -1,0 +1,159 @@
+package com.example.dentallab
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MainActivity : Activity() {
+    private var people = JSONArray()
+    private var open: JSONObject? = null
+    private val prefs by lazy { getSharedPreferences("lab", MODE_PRIVATE) }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        people = JSONArray(prefs.getString("people", "[]"))
+        home()
+    }
+
+    private fun save() = prefs.edit().putString("people", people.toString()).apply()
+
+    private fun page(): LinearLayout {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(40, 60, 40, 60)
+        setContentView(ScrollView(this).apply { addView(box) })
+        return box
+    }
+
+    private fun LinearLayout.text(s: String, size: Float = 16f) =
+        TextView(context).also { it.text = s; it.textSize = size; it.setPadding(8, 16, 8, 16); addView(it) }
+
+    private fun LinearLayout.button(s: String, action: () -> Unit) =
+        Button(context).also { b -> b.text = s; b.setOnClickListener { action() }; addView(b) }
+
+    private fun ask(title: String, labels: List<String>, done: (List<String>) -> Unit) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(40, 20, 40, 0)
+        val inputs = labels.map { label -> EditText(this).also { it.hint = label; box.addView(it) } }
+        AlertDialog.Builder(this).setTitle(title).setView(box)
+            .setPositiveButton("ثبت") { _, _ ->
+                val values = inputs.map { it.text.toString().trim() }
+                if (values[0].isEmpty()) Toast.makeText(this, "${labels[0]} خالی است", Toast.LENGTH_SHORT).show()
+                else done(values)
+            }
+            .setNegativeButton("انصراف", null).show()
+    }
+
+    private fun choose(title: String, items: Array<String>, done: (String) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setItems(items) { _, i -> done(items[i]) }.show()
+    }
+
+    // Persian and Arabic digits to Latin
+    private fun latin(s: String) = s.map { if (it.isDigit()) Character.digit(it, 10).toString() else it.toString() }.joinToString("")
+
+    private fun home() {
+        open = null
+        val box = page()
+        box.text("دفتر دندانسازی", 24f)
+        box.button("+ پذیرش جدید") {
+            ask("پذیرش", listOf("نام بیمار", "شماره تماس", "تاریخ قالبگیری")) { v ->
+                val p = JSONObject().put("name", v[0]).put("phone", v[1]).put("mold", v[2])
+                    .put("teeth", JSONArray()).put("issues", JSONArray()).put("visits", JSONArray())
+                people.put(p); save(); record(p)
+            }
+        }
+        val search = EditText(this).apply { hint = "جستجوی نام یا شماره" }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(search)
+        box.addView(list)
+        fun fill(q: String) {
+            list.removeAllViews()
+            for (i in people.length() - 1 downTo 0) {
+                val p = people.getJSONObject(i)
+                if (!p.getString("name").contains(q) && !latin(p.getString("phone")).contains(latin(q))) continue
+                list.text("👤 ${p.getString("name")}\n${p.getString("phone")}", 18f).setOnClickListener { record(p) }
+            }
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable) = fill(s.toString())
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        fill("")
+    }
+
+    private fun LinearLayout.rows(items: JSONArray, p: JSONObject) {
+        for (i in 0 until items.length()) {
+            text("• ${items.getString(i)}").setOnLongClickListener {
+                AlertDialog.Builder(context).setMessage("حذف شود؟")
+                    .setPositiveButton("حذف") { _, _ ->
+                        val price = p.getJSONArray("teeth")
+                        if (items === price) p.put("total", p.optLong("total") - latin(items.getString(i).substringAfterLast(": ")).filter { it.isDigit() }.toLong())
+                        items.remove(i); save(); record(p)
+                    }.setNegativeButton("انصراف", null).show()
+                true
+            }
+        }
+    }
+
+    private fun record(p: JSONObject) {
+        open = p
+        val box = page()
+        val phone = latin(p.getString("phone"))
+        box.button("بازگشت") { home() }
+        box.text(p.getString("name"), 24f)
+        box.text("${p.getString("phone")}\nتاریخ قالبگیری: ${p.getString("mold")}")
+        box.button("📞 تماس") { startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
+        box.button("✉️ پیامک") { startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$phone"))) }
+
+        box.text("۲. انتخاب دندان", 20f)
+        box.button("افزودن دندان") {
+            choose("نوع دندان", arrayOf("آکریلی ایرانی", "آکریلی خارجی", "کامپوزیتی", "پرسلن")) { type ->
+                ask(type, listOf("نام دندان", "قیمت (تومان)")) { v ->
+                    val price = latin(v[1]).filter { it.isDigit() }.toLongOrNull() ?: 0L
+                    p.getJSONArray("teeth").put("${v[0]}، $type: $price")
+                    p.put("total", p.optLong("total") + price); save(); record(p)
+                }
+            }
+        }
+        box.rows(p.getJSONArray("teeth"), p)
+        box.text("جمع: ${"%,d".format(p.optLong("total"))} تومان")
+
+        box.text("۳. رابطه فکی و رفع ایراد", 20f)
+        box.button("ثبت ایراد") {
+            choose("نوع ایراد", arrayOf("ارتفاع زیاد", "ارتفاع کم", "تداخل بایت", "خط وسط نامنظم", "گیر کم", "سایر")) {
+                p.getJSONArray("issues").put(it); save(); record(p)
+            }
+        }
+        box.rows(p.getJSONArray("issues"), p)
+
+        box.text("۴. تحویل", 20f)
+        if (p.has("delivery")) box.text("✅ تحویل شد: ${p.getString("delivery")}")
+        box.button("ثبت تاریخ تحویل") {
+            ask("تحویل", listOf("تاریخ تحویل")) { p.put("delivery", it[0]); save(); record(p) }
+        }
+
+        box.text("۵. مراجعه و رفع ایرادات دندان", 20f)
+        box.button("ثبت مراجعه") {
+            ask("مراجعه", listOf("تاریخ مراجعه", "ایراد و کار انجام‌شده")) { v ->
+                p.getJSONArray("visits").put("${v[0]}: ${v[1]}"); save(); record(p)
+            }
+        }
+        box.rows(p.getJSONArray("visits"), p)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (open != null) home() else super.onBackPressed()
+    }
+}
